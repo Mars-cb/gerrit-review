@@ -36,7 +36,7 @@ def tools():
                       "message": {"type": "string", "minLength": 1, "maxLength": 10000}}, ["path", "line", "message"])
     definitions = [
         define("open_panel", "打开独立 Gerrit 审查面板。可浏览补丁集、文件差异、已有评论和本机审查结果。空参数可从侧栏直接打开。", {"change": CHANGE}),
-        define("review_session", "读取或连接面板专用会话；已有会话会复用，不创建首页聊天，不启动模型回复。仅供面板调用。", {"cursor": ranged(0, 1000000000, 0)}),
+        define("review_session", "读取或连接面板专用会话；已有会话会复用，不创建首页聊天，不启动模型回复。仅供面板调用。", {"cursor": ranged(0, 1000000000, 0), "reconnect": {"type": "boolean"}}),
         define("send_review", "在面板专用会话发送消息，流式内容留在面板中。仅供用户点击发送后调用，不使用宿主聊天。", {
             "message": {"type": "string", "minLength": 1, "maxLength": 20000},
             "request_id": {"type": "string", "pattern": "^[0-9a-f]{32}$"}, "change": CHANGE, "revision": REVISION}, ["message", "request_id"], read=False),

@@ -243,13 +243,13 @@
     }
     updateSessionControls();
   }
-  async function refreshSession() {
+  async function refreshSession(reconnect = false) {
     const server = $("server").value;
     if (!server || state.sessionPending) return;
     const generation = state.sessionGeneration;
     state.sessionPending = true;
     try {
-      const data = await call("gerrit_review_session", {server, cursor:state.sessionCursor});
+      const data = await call("gerrit_review_session", {server, cursor:state.sessionCursor, reconnect:reconnect === true});
       if (generation === state.sessionGeneration) renderSession(data);
     } catch (error) {
       if (generation === state.sessionGeneration) { $("session-status").textContent = "连接失败"; notice(error.message, true); }
@@ -274,7 +274,7 @@
     if (await sendMessage(message) && $("session-input").value.trim() === message) $("session-input").value = "";
   };
   $("session-input").onkeydown = event => { if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) $("session-compose").requestSubmit(); };
-  $("session-reconnect").onclick = refreshSession;
+  $("session-reconnect").onclick = () => refreshSession(true);
   $("session-stop").onclick = async () => {
     try { await call("gerrit_interrupt_review", {server:$("server").value}); await refreshSession(); }
     catch (error) { notice(error.message, true); }

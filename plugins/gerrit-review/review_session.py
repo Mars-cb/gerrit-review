@@ -301,6 +301,15 @@ class Conversation:
                     "changed": cursor != self.cursor, "messages": list(reversed(messages)) if cursor != self.cursor else [],
                     "startupError": self.startup_error, "ephemeral": True}
 
+    def reconnect(self):
+        with self.lock:
+            if self.engine is None or self.engine.process.poll() is None:
+                return
+            self.status, self.startup_error, self.thread_id, self.turn_id = "initializing", None, None, None
+            self.restored = bool(self.messages)
+            self.changed(True)
+            threading.Thread(target=self.initialize, args=(AppServer,), daemon=True).start()
+
     def send(self, message, request_id, change=None, revision=None):
         if not isinstance(message, str) or not message.strip() or len(message) > 20000:
             raise GerritError("INVALID_ARGUMENT", "消息需要 1–20000 字符。")
@@ -437,6 +446,8 @@ def worker(directory, endpoint, selected):
                     raise GerritError("SESSION_AUTH", "会话令牌不匹配。")
                 action, arguments = row.get("action"), row.get("arguments", {})
                 if action == "get":
+                    if arguments.pop("reconnect", False):
+                        conversation.reconnect()
                     result = conversation.snapshot(**arguments)
                 elif action == "send":
                     result = conversation.send(**arguments)
