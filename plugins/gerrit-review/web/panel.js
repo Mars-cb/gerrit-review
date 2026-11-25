@@ -279,6 +279,38 @@
     try { await call("gerrit_interrupt_review", {server:$("server").value}); await refreshSession(); }
     catch (error) { notice(error.message, true); }
   };
+  // Width is constrained by the current container, so resizing a window cannot hide the code pane.
+  const handle = $("resize-handle"), workspace = $("workspace");
+  function resizeReview(value, vertical) {
+    if (vertical) {
+      const height = Math.max(300, Math.min(value, Math.max(300, innerHeight * 2)));
+      workspace.style.setProperty("--review-height", height + "px");
+      handle.setAttribute("aria-valuenow", Math.round(height));
+    } else {
+      const available = workspace.clientWidth - (workspace.classList.contains("lobby") ? 280 : (innerWidth >= 1500 ? 540 : 490));
+      const width = Math.max(280, Math.min(value, Math.max(280, available)));
+      workspace.style.setProperty("--review-width", width + "px");
+      handle.setAttribute("aria-valuenow", Math.round(width));
+    }
+  }
+  function resizeOrientation() { handle.setAttribute("aria-orientation", innerWidth <= 1100 ? "horizontal" : "vertical"); }
+  handle.addEventListener("pointerdown", event => {
+    if (event.button !== 0) return;
+    const vertical = innerWidth <= 1100, start = vertical ? event.clientY : event.clientX;
+    const size = vertical ? $("pane-review").getBoundingClientRect().height : $("inspector").getBoundingClientRect().width;
+    handle.setPointerCapture(event.pointerId); event.preventDefault();
+    const move = e => resizeReview(size + (vertical ? start - e.clientY : start - e.clientX), vertical);
+    const end = () => { handle.removeEventListener("pointermove", move); handle.removeEventListener("pointerup", end); handle.removeEventListener("pointercancel", end); };
+    handle.addEventListener("pointermove", move); handle.addEventListener("pointerup", end); handle.addEventListener("pointercancel", end);
+  });
+  handle.addEventListener("keydown", event => {
+    const vertical = innerWidth <= 1100;
+    const directions = vertical ? {ArrowUp:1, ArrowDown:-1} : {ArrowLeft:1, ArrowRight:-1};
+    if (!(event.key in directions)) return;
+    event.preventDefault();
+    resizeReview((vertical ? $("pane-review") : $("inspector")).getBoundingClientRect()[vertical ? "height" : "width"] + directions[event.key] * (event.shiftKey ? 80 : 20), vertical);
+  });
+  root.addEventListener("resize", resizeOrientation); resizeOrientation();
   $("connect").onsubmit = event => { event.preventDefault(); loadChange($("change").value.trim()); };
   $("server").onchange = () => {
     ++state.generation; ++state.codeGeneration; state.change = null; state.path = null;
@@ -299,7 +331,7 @@
     try {
       if (browser) { $("transport").textContent = "本机独立面板 · 仅本机可访问"; initialized = true; configure(root.GERRIT_PANEL_BOOT); }
       else {
-        await rpc("ui/initialize", {protocolVersion:"2026-01-26", appInfo:{name:"Gerrit review panel", version:"0.3.2"}, appCapabilities:{availableDisplayModes:["inline", "fullscreen"]}});
+        await rpc("ui/initialize", {protocolVersion:"2026-01-26", appInfo:{name:"Gerrit review panel", version:"0.3.4"}, appCapabilities:{availableDisplayModes:["inline", "fullscreen"]}});
         root.parent.postMessage({jsonrpc:"2.0", method:"ui/notifications/initialized"}, hostOrigin);
         initialized = true; $("transport").textContent = "Codex 独立面板 · SSH 认证";
         configure(state.boot || await call("gerrit_open_panel"));
