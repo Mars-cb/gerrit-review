@@ -155,8 +155,13 @@ def serve():
             result = call(params.get("name"), params.get("arguments", {}))
         elif method == "resources/list":
             result = {"resources": [{"uri": panel.URI, "name": "Gerrit review panel", "mimeType": panel.MIME}]}
-        elif method == "resources/read" and params.get("uri") == panel.URI:
-            result = {"contents": [panel.resource()]}
+        elif method == "resources/read":
+            uri = params.get("uri")
+            if not isinstance(uri, str) or not panel.PANEL_URI.fullmatch(uri):
+                print(json.dumps({"jsonrpc": "2.0", "id": request["id"],
+                                  "error": {"code": -32002, "message": "Resource not found"}}), flush=True)
+                continue
+            result = {"contents": [panel.resource(uri)]}
         else:
             print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "error": {"code": -32601, "message": "Method not found"}}), flush=True)
             continue

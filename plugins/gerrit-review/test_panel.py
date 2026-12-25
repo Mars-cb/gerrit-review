@@ -77,6 +77,24 @@ class AppTests(unittest.TestCase):
         with patch.object(panel, "load_config", side_effect=GerritError("NOT_CONFIGURED", "Configure first")):
             self.assertFalse(server.call("gerrit_open_panel", {})["isError"])
 
+    def test_cached_panel_uris_across_upgrades(self):
+        self.assertEqual(panel.URI, "ui://gerrit-review/panel-v0.3.10.html")
+        aliases = [panel.URI, "ui://gerrit-review/panel-v0.3.11.html", "ui://gerrit-review/panel-v0.4.0.html"]
+        invalid = [panel.URI + "?x", "ui://other/panel-v0.3.11.html", "../panel.html", None]
+        requests = [json.dumps({"jsonrpc": "2.0", "id": i, "method": "resources/read", "params": {"uri": uri}})
+                    for i, uri in enumerate(aliases + invalid)]
+        response = subprocess.run([sys.executable, str(Path(__file__).with_name("server.py"))],
+                                  input="\n".join(requests) + "\n", universal_newlines=True,
+                                  stdout=subprocess.PIPE, check=True, timeout=10)
+        rows = [json.loads(line) for line in response.stdout.splitlines()]
+        self.assertEqual(len(rows), len(requests))
+        for uri, row in zip(aliases, rows):
+            content = row["result"]["contents"][0]
+            self.assertEqual(content["uri"], uri)
+            self.assertIn('id="session-channel"', content["text"])
+        for row in rows[len(aliases):]:
+            self.assertEqual(row["error"]["code"], -32002)
+
     def test_bootstrap_cannot_break_out_of_script(self):
         text = panel.html({"initialChange": "</script><script>alert(1)</script>"})
         self.assertNotIn("</script><script>alert", text)

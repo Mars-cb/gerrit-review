@@ -4,10 +4,14 @@ import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import secrets
+import re
 
 from gerrit import GerritError, VERSION, load_config, validate_profile
 
-URI = "ui://gerrit-review/panel-v" + VERSION + ".html"
+# Desktop discovers tools separately from long-lived resource readers.
+# Freeze the first channel-aware URI so 0.3.10 readers can serve new metadata.
+URI = "ui://gerrit-review/panel-v0.3.10.html"
+PANEL_URI = re.compile(r"ui://gerrit-review/panel-v[0-9]+\.[0-9]+\.[0-9]+\.html")
 MIME = "text/html;profile=mcp-app"
 ROOT = Path(__file__).parent / "web"
 # The browser bridge intentionally exposes no Gerrit publishing endpoint.
@@ -36,8 +40,8 @@ def html(boot=None):
         "/*PANEL_CODE*/", (ROOT / "panel.js").read_text())
 
 
-def resource():
-    return {"uri": URI, "mimeType": MIME, "text": html(), "_meta": {
+def resource(uri=URI):
+    return {"uri": uri, "mimeType": MIME, "text": html(), "_meta": {
         "ui": {"prefersBorder": True, "csp": {"connectDomains": [], "resourceDomains": []}},
         "openai/ui": {"availableDisplayModes": ["inline", "fullscreen"], "preferredDisplayMode": "fullscreen"}}}
 
