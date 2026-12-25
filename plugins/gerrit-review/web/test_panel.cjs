@@ -36,3 +36,32 @@ assert.equal(selector.value, "a");
 renderModels(selector, {model:"legacy"});
 assert.equal(selector.value, "");
 assert.equal(selector.options[0].text, "legacy");
+
+// A click during the one-second poll must trigger a second RPC.
+async function reconnectDuringPoll() {
+  const source = require("node:fs").readFileSync(require.resolve("./panel.js"), "utf8");
+  const refresh = source.slice(source.indexOf("async function refreshSession"), source.indexOf("async function sendMessage"));
+  const button = {}, requests = [], notices = [];
+  let finishPoll;
+  const poll = new Promise(resolve => { finishPoll = resolve; });
+  const context = {
+    state: {sessionGeneration:0}, $: id => id === "server" ? {value:"test"} : button,
+    renderSession() {}, notice: text => notices.push(text),
+    call: async (_, args) => {
+      requests.push(args.reconnect);
+      if (!args.reconnect) await poll;
+      return {models:{one:"One",two:"Two"}};
+    }
+  };
+  require("node:vm").runInNewContext(refresh, context);
+  const pending = context.refreshSession();
+  await context.refreshSession(true);
+  assert.equal(button.disabled, true);
+  finishPoll();
+  await pending;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(requests, [false, true]);
+  assert.equal(button.disabled, false);
+  assert.match(notices[0], /2 个模型/);
+}
+reconnectDuringPoll().catch(error => { console.error(error); process.exitCode = 1; });

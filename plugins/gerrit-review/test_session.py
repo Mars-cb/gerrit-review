@@ -91,6 +91,17 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual(c.snapshot()["status"], "failed")
         self.assertEqual(c.snapshot()["messages"][-1]["text"], "fixture failure")
 
+    def test_reconnect_refreshes_live_catalog_without_replacing_thread(self):
+        c = self.conversation
+        c.engine.process = type("Live", (), {"poll": lambda self: None})()
+        with patch.object(c.engine, "rpc", return_value={"data": [{"model": "new"}]}):
+            c.reconnect()
+        self.assertEqual(set(c.snapshot()["models"]), {"fixture-model", "new"})
+        self.assertEqual(c.thread_id, "fixture-thread")
+        with patch.object(c.engine, "rpc", return_value={"data": []}), self.assertRaises(GerritError):
+            c.reconnect()
+        self.assertIn("new", c.snapshot()["models"])
+
     def test_switch_model_in_same_review_thread(self):
         c = self.conversation
         self.assertEqual(set(c.snapshot()["models"]), {"fixture-model", "second"})

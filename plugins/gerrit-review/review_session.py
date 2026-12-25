@@ -328,12 +328,27 @@ class Conversation:
 
     def reconnect(self):
         with self.lock:
-            if self.engine is None or self.engine.process.poll() is None:
+            if self.status == "initializing":
                 return
-            self.status, self.startup_error, self.thread_id, self.turn_id = "initializing", None, None, None
-            self.restored = bool(self.messages)
-            self.changed(True)
-            threading.Thread(target=self.initialize, args=(AppServer,), daemon=True).start()
+            engine = self.engine
+            if engine is None or engine.process.poll() is not None:
+                self.status, self.startup_error, self.thread_id, self.turn_id = "initializing", None, None, None
+                self.models, self.model = {}, None
+                self.restored = bool(self.messages)
+                self.changed(True)
+                threading.Thread(target=self.initialize, args=(AppServer,), daemon=True).start()
+                return
+            if self.startup_error:
+                raise GerritError("SESSION_UNAVAILABLE", self.startup_error)
+        # Never hold the conversation lock while waiting for the RPC reader.
+        models = model_catalog(engine)
+        if not models:
+            raise GerritError("MODELS_UNAVAILABLE", "无法刷新模型列表，已保留原有选择。")
+        with self.lock:
+            if self.engine is engine and self.status != "initializing":
+                if self.model:
+                    models.setdefault(self.model, self.model)
+                self.models = models
 
     def send(self, message, request_id, change=None, revision=None, model=None):
         if not isinstance(message, str) or not message.strip() or len(message) > 20000:

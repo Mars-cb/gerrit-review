@@ -238,6 +238,8 @@
     state.sessionId = data.sessionId; state.sessionCursor = data.cursor; state.sessionStatus = data.status; state.sessionError = data.startupError;
     $("session-status").textContent = labels[data.status] || data.status;
     renderModels($("session-model"), data);
+    if (!data.models) $("session-status").textContent += " · 旧版后台需重启才能切换模型";
+    else if (data.model && Object.keys(data.models).length < 2) $("session-status").textContent += " · 暂无其他模型";
     $("session-key").textContent = data.sessionId.slice(0, 8); $("session-key").title = "此面板的专用会话；重新打开会复用";
     if (data.changed) {
       for (const message of data.messages) {
@@ -257,15 +259,43 @@
   }
   async function refreshSession(reconnect = false) {
     const server = $("server").value;
-    if (!server || state.sessionPending) return;
+    if (!server) {
+      if (reconnect) notice("请先选择 Gerrit 服务器。", true);
+      return;
+    }
+    const button = $("session-reconnect");
+    if (reconnect) {
+      button.disabled = true;
+      button.textContent = "重连中…";
+    }
+    if (state.sessionPending) {
+      if (reconnect) state.reconnectQueued = true;
+      return;
+    }
     const generation = state.sessionGeneration;
     state.sessionPending = true;
     try {
       const data = await call("gerrit_review_session", {server, cursor:state.sessionCursor, reconnect:reconnect === true});
-      if (generation === state.sessionGeneration) renderSession(data);
+      if (generation !== state.sessionGeneration) return;
+      renderSession(data);
+      if (reconnect) {
+        if (!data.models) notice("审查后台版本过旧，请先重启审查后台。", true);
+        else if (data.startupError) notice(data.startupError, true);
+        else if (data.status === "initializing") notice("正在重新连接审查会话…");
+        else notice("已连接审查会话，当前有 " + Object.keys(data.models).length + " 个模型。");
+      }
     } catch (error) {
       if (generation === state.sessionGeneration) { $("session-status").textContent = "连接失败"; notice(error.message, true); }
-    } finally { state.sessionPending = false; }
+    } finally {
+      state.sessionPending = false;
+      if (state.reconnectQueued) {
+        state.reconnectQueued = false;
+        refreshSession(true);
+      } else {
+        button.disabled = false;
+        button.textContent = "重连";
+      }
+    }
   }
   async function sendMessage(message) {
     if (state.sending || state.targetLoading || !message.trim()) return false;
@@ -344,7 +374,7 @@
     try {
       if (browser) { $("transport").textContent = "本机独立面板 · 仅本机可访问"; initialized = true; configure(root.GERRIT_PANEL_BOOT); }
       else {
-        await rpc("ui/initialize", {protocolVersion:"2026-01-26", appInfo:{name:"Gerrit review panel", version:"0.3.8"}, appCapabilities:{availableDisplayModes:["inline", "fullscreen"]}});
+        await rpc("ui/initialize", {protocolVersion:"2026-01-26", appInfo:{name:"Gerrit review panel", version:"0.3.9"}, appCapabilities:{availableDisplayModes:["inline", "fullscreen"]}});
         root.parent.postMessage({jsonrpc:"2.0", method:"ui/notifications/initialized"}, hostOrigin);
         initialized = true; $("transport").textContent = "Codex 独立面板 · SSH 认证";
         configure(state.boot || await call("gerrit_open_panel"));
