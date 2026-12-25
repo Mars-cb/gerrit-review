@@ -189,9 +189,10 @@ class AppServer:
             command += ["-c", "model_provider=" + json.dumps(provider)]
             if provider == "openai":
                 environment.pop("OPENAI_API_KEY", None)
-                command += ["--forced-login-method", "chatgpt"]
+                command += ["-c", 'forced_login_method="chatgpt"']
             else:
                 command += ["-c", "model=" + json.dumps(model)]
+        self.exit_message = None
         self.relay_model = model
         self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=subprocess.DEVNULL, universal_newlines=True, bufsize=1, env=environment)
@@ -204,6 +205,8 @@ class AppServer:
 
     def rpc(self, method, params):
         with self.lock:
+            if self.exit_message:
+                raise GerritError("CODEX_EXITED", self.exit_message)
             self.sequence += 1
             identifier, result = self.sequence, queue.Queue(maxsize=1)
             self.pending[identifier] = result
@@ -235,13 +238,19 @@ class AppServer:
         except (OSError, ValueError, queue.Full):
             pass
         finally:
+            try:
+                code = self.process.wait(timeout=1)
+                message = "Codex 会话进程已退出（退出码 %d），请点击重连。" % code
+            except subprocess.TimeoutExpired:
+                message = "Codex 会话通信中断，请检查本机 Codex 服务。"
             with self.lock:
+                self.exit_message = message
                 for waiting in self.pending.values():
                     try:
-                        waiting.put_nowait({"error": {"message": "Codex 会话进程已退出。"}})
+                        waiting.put_nowait({"error": {"message": message}})
                     except queue.Full:
                         pass
-            self.notify("panel/disconnected", {})
+            self.notify("panel/disconnected", {"message": message})
 
     def answer(self, item):
         try:
@@ -510,7 +519,7 @@ class Conversation:
                         detail = "Codex 无法连接工作区服务（连接超时），本轮没有生成审查内容。请检查网络和 Codex 登录状态，然后重试。"
                     self.message(uuid.uuid4().hex, "error", detail)
             elif method == "panel/disconnected":
-                self.status, self.startup_error = "failed", "Codex 会话进程已退出。可重启本机会话服务后继续。"
+                self.status, self.startup_error = "failed", params.get("message", "Codex 会话已断开，请点击重连。")
                 self.message(uuid.uuid4().hex, "error", self.startup_error)
             elif method == "panel/unsupportedRequest":
                 self.message(uuid.uuid4().hex, "system", "已拒绝此审查会话不支持的操作：" + str(params.get("method", "")))

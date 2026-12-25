@@ -102,6 +102,34 @@ class ConversationTests(unittest.TestCase):
             c.reconnect()
         self.assertIn("new", c.snapshot()["models"])
 
+    def test_chatgpt_uses_compatible_config_and_isolated_home(self):
+        home = Path(self.temp.name)
+        with patch.object(session, "codex_binary", return_value="codex"), \
+                patch.object(session, "desktop_proxy_environment", return_value={"OPENAI_API_KEY": "ignored"}), \
+                patch.object(session.subprocess, "Popen") as spawn, patch.object(session.threading, "Thread"):
+            session.AppServer(None, None, (home, "openai", None))
+        args, kwargs = spawn.call_args
+        command = args[0]
+        self.assertNotIn("--forced-login-method", command)
+        for setting in ('forced_login_method="chatgpt"', 'model_provider="openai"'):
+            self.assertEqual(command[command.index(setting) - 1], "-c")
+        self.assertEqual(kwargs["env"]["CODEX_HOME"], str(home))
+        self.assertNotIn("OPENAI_API_KEY", kwargs["env"])
+
+    def test_process_exit_reports_code_and_reaps_child(self):
+        binary = Path(self.temp.name) / "exit-two"
+        binary.write_text("#!/bin/sh\nexit 2\n")
+        binary.chmod(0o700)
+        with patch.object(session, "codex_binary", return_value=str(binary)):
+            engine = session.AppServer(lambda *args: None, None)
+        try:
+            until(lambda: engine.exit_message)
+            self.assertEqual(engine.process.returncode, 2)
+            with self.assertRaisesRegex(GerritError, "退出码 2"):
+                engine.rpc("initialize", {})
+        finally:
+            engine.close()
+
     def test_account_isolation_and_relay_model(self):
         root = Path(self.temp.name)
         for name in (".codex", ".codex-account2"):
