@@ -35,6 +35,10 @@ class FakeEngine:
         self.calls.append((method, params))
         if method == "config/read":
             return {"config": {"mcp_servers": {"external": {"enabled": True}}}}
+        if method == "model/list":
+            if params["cursor"]:
+                return {"data": [{"model": "second", "hidden": True}]}
+            return {"data": [{"model": "fixture-model"}], "nextCursor": "page2"}
         if method == "thread/start":
             return {"thread": {"id": "fixture-thread", "ephemeral": True}, "model": "fixture-model"}
         if method == "turn/start":
@@ -87,6 +91,19 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual(c.snapshot()["status"], "failed")
         self.assertEqual(c.snapshot()["messages"][-1]["text"], "fixture failure")
 
+    def test_switch_model_in_same_review_thread(self):
+        c = self.conversation
+        self.assertEqual(set(c.snapshot()["models"]), {"fixture-model", "second"})
+        with self.assertRaises(GerritError):
+            c.send("bad", "a" * 32, model="unknown")
+        for key, model in [("a", "second"), ("b", "fixture-model")]:
+            c.send("review", key * 32, model=model)
+            until(lambda: c.status == "inProgress")
+            self.assertEqual(c.snapshot()["model"], model)
+            turn = [p for name, p in c.engine.calls if name == "turn/start"][-1]
+            self.assertEqual((turn["threadId"], turn["model"]), ("fixture-thread", model))
+            c.notification("turn/completed", {"turn": {"id": "fixture-turn", "status": "completed"}})
+
     def test_retry_is_deduplicated_and_active_turn_is_not_duplicated(self):
         c = self.conversation
         c.send("first", "a" * 32)
@@ -99,7 +116,7 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual(c.status, "interrupting")
         c.notification("turn/completed", {"turn": {"id": "fixture-turn", "status": "interrupted"}})
         c.send("follow up", "c" * 32)
-        until(lambda: len([x for x in c.engine.calls if x[0] == "turn/start"]) == 2)
+        until(lambda: c.snapshot()["status"] == "inProgress")
         self.assertEqual(len([x for x in c.engine.calls if x[0] == "thread/start"]), 1)
 
     def test_dynamic_reads_cannot_escape_target_or_publish(self):

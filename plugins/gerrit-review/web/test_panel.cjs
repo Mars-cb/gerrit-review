@@ -21,3 +21,18 @@ assert.ok(prompt.includes("a".repeat(40)));
 assert.ok(prompt.includes("gerrit_save_findings"));
 assert.ok(prompt.includes("不要向 Gerrit 发布评论"));
 console.log("Panel diff/source locations and pinned review prompt passed.");
+
+const {renderModels} = require("./panel.js");
+global.Option = class { constructor(text, value) { Object.assign(this, {text, value}); } };
+const selector = {dataset:{}, replaceChildren(...options) { this.options = options; }};
+const session = {sessionId:"session", threadId:"thread", model:"a", models:{a:"A", b:"B"}};
+renderModels(selector, session);
+assert.equal(selector.value, "a");
+selector.value = "b";
+renderModels(selector, {...session, cursor:2});
+assert.equal(selector.value, "b", "Polling must preserve a pending selection");
+renderModels(selector, {...session, threadId:"other"});
+assert.equal(selector.value, "a");
+renderModels(selector, {model:"legacy"});
+assert.equal(selector.value, "");
+assert.equal(selector.options[0].text, "legacy");

@@ -39,7 +39,7 @@ def tools():
         define("review_session", "读取或连接面板专用会话；已有会话会复用，不创建首页聊天，不启动模型回复。仅供面板调用。", {"cursor": ranged(0, 1000000000, 0), "reconnect": {"type": "boolean"}}),
         define("send_review", "在面板专用会话发送消息，流式内容留在面板中。仅供用户点击发送后调用，不使用宿主聊天。", {
             "message": {"type": "string", "minLength": 1, "maxLength": 20000},
-            "request_id": {"type": "string", "pattern": "^[0-9a-f]{32}$"}, "change": CHANGE, "revision": REVISION}, ["message", "request_id"], read=False),
+            "model": {"type": "string"}, "request_id": {"type": "string", "pattern": "^[0-9a-f]{32}$"}, "change": CHANGE, "revision": REVISION}, ["message", "request_id"], read=False),
         define("interrupt_review", "停止面板专用会话的当前回复，保留会话及已有内容。仅供用户点击停止后调用。", {}, read=False),
         define("connection_status", "只读检查配置的 Gerrit SSH 连接、版本和发布是否启用。不输入密码、不修改 SSH 配置。", {}),
         define("get_change", "读取 Gerrit 变更及指定补丁集的元数据、文件列表、提交说明和固定 revision；链接可带补丁集编号。后续读取必须使用返回的 revision。", {"change": CHANGE}, ["change"]),

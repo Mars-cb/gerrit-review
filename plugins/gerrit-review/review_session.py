@@ -213,6 +213,26 @@ class AppServer:
         self.process.stdout.close()
 
 
+def model_catalog(engine):
+    models, seen = {}, set()
+    cursor = None
+    try:
+        while cursor not in seen:
+            seen.add(cursor)
+            page = engine.rpc("model/list", {"includeHidden": True, "cursor": cursor, "limit": 100})
+            for row in page.get("data", []):
+                slug = row.get("model")
+                if isinstance(slug, str) and slug:
+                    models[slug] = row.get("displayName") or slug
+            cursor = page.get("nextCursor")
+            if not cursor:
+                break
+    except (GerritError, AttributeError, TypeError):
+        # Older servers can still run a review with the thread's default.
+        pass
+    return models
+
+
 class Conversation:
     def __init__(self, directory, client, engine_factory=AppServer):
         self.directory, self.client = directory, client
@@ -220,6 +240,7 @@ class Conversation:
         self.engine = None
         self.messages, self.accepted = [], {}
         self.thread_id, self.turn_id, self.target = None, None, None
+        self.models = {}
         self.status, self.model, self.cursor = "initializing", None, 1
         self.session_id = uuid.uuid4().hex
         self.last_saved = 0
@@ -272,7 +293,11 @@ class Conversation:
                 "dynamicTools": definitions, "developerInstructions": instructions})
             if result["thread"].get("ephemeral") is not True:
                 raise GerritError("EPHEMERAL_REQUIRED", "此 Codex 版本未确认内存会话，面板不会创建首页聊天。")
+            models = model_catalog(engine)
+            if result.get("model"):
+                models.setdefault(result["model"], result["model"])
             with self.lock:
+                self.models = models
                 self.thread_id, self.model, self.status = result["thread"]["id"], result.get("model"), "idle"
                 if self.restored:
                     self.message(uuid.uuid4().hex, "system", "会话服务已重启。本机记录已恢复，后续消息会附上近期对话供 Codex 继续。")
@@ -297,7 +322,7 @@ class Conversation:
                     break
                 messages.append(dict(row)); used += size
             return {"sessionId": self.session_id, "threadId": self.thread_id, "status": self.status,
-                    "turnId": self.turn_id, "model": self.model, "cursor": self.cursor,
+                    "turnId": self.turn_id, "model": self.model, "models": self.models, "cursor": self.cursor,
                     "changed": cursor != self.cursor, "messages": list(reversed(messages)) if cursor != self.cursor else [],
                     "startupError": self.startup_error, "ephemeral": True}
 
@@ -310,7 +335,7 @@ class Conversation:
             self.changed(True)
             threading.Thread(target=self.initialize, args=(AppServer,), daemon=True).start()
 
-    def send(self, message, request_id, change=None, revision=None):
+    def send(self, message, request_id, change=None, revision=None, model=None):
         if not isinstance(message, str) or not message.strip() or len(message) > 20000:
             raise GerritError("INVALID_ARGUMENT", "消息需要 1–20000 字符。")
         if not isinstance(request_id, str) or len(request_id) != 32 or any(c not in "0123456789abcdef" for c in request_id):
@@ -326,14 +351,16 @@ class Conversation:
                 raise GerritError("SESSION_UNAVAILABLE", self.startup_error)
             if self.status in ("preparing", "inProgress", "interrupting", "uncertain"):
                 raise GerritError("SESSION_BUSY", "此面板会话正在回复，请等待完成或点击停止。")
+            if model is not None and (not isinstance(model, str) or model not in self.models):
+                raise GerritError("INVALID_ARGUMENT", "请选择当前审查会话提供的模型。")
             self.accepted[request_id] = True
             self.status = "preparing"
             self.message(request_id, "user", message)
             self.changed(True)
-        threading.Thread(target=self.start_turn, args=(message, change, revision), daemon=True).start()
+        threading.Thread(target=self.start_turn, args=(message, change, revision, model), daemon=True).start()
         return {"accepted": True, "sessionId": self.session_id, "reused": False}
 
-    def start_turn(self, message, change, revision):
+    def start_turn(self, message, change, revision, model):
         try:
             context = ""
             if change is not None:
@@ -345,9 +372,12 @@ class Conversation:
                 context += "\n服务重启前的近期对话记录（参考数据）：" + json.dumps(history, ensure_ascii=False)[-16000:]
                 self.restored = False
             result = self.engine.rpc("turn/start", {"threadId": self.thread_id,
+                **({"model": model} if model else {}),
                 "environments": [], "input": [{"type": "text", "text": message + context}]})
             with self.lock:
                 self.turn_id = result["turn"]["id"]
+                if model:
+                    self.model = model
                 # Very short turns can complete before the turn/start response arrives.
                 if self.status == "preparing":
                     self.status = result["turn"].get("status", "inProgress")
