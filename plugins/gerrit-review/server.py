@@ -73,6 +73,7 @@ def tools():
         "openai/ui": {"entrypoints": [{"type": "thread"}, {"type": "global"}]},
         "openai/outputTemplate": panel.URI, "openai/widgetAccessible": True}})
     for definition in definitions[1:4]:
+        definition["inputSchema"]["properties"]["channel"] = STRING
         definition["_meta"] = {"ui": {"visibility": ["app"]}}
     definitions[1]["annotations"]["openWorldHint"] = False
     return definitions
@@ -199,6 +200,7 @@ def main():
     view.add_argument("--change")
     stop = commands.add_parser("session-stop", help="Stop this server profile's private panel conversation service")
     stop.add_argument("--server")
+    stop.add_argument("--channel")
     args = parser.parse_args()
     if args.command == "configure":
         print(json.dumps(configure(args), ensure_ascii=False, indent=2))
@@ -211,7 +213,7 @@ def main():
     elif args.command == "panel":
         panel.run(call, args.port, args.change)
     elif args.command == "session-stop":
-        print(json.dumps(review_session.request(Client(args.server), "shutdown")))
+        print(json.dumps(review_session.request(Client(args.server), "shutdown", channel=args.channel)))
     else:
         serve()
     return 0

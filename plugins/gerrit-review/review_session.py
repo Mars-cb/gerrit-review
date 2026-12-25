@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import queue
+import re
 import secrets
 import shutil
 import socket
@@ -28,8 +29,48 @@ READ_TOOLS = {"gerrit_get_change", "gerrit_get_diff", "gerrit_get_file", "gerrit
 MAX_FRAME = 512000
 
 
-def paths(client):
-    key = hashlib.sha256(json.dumps(client.identity(), sort_keys=True).encode()).hexdigest()[:24]
+def channels():
+    """Only local profile IDs cross the panel boundary."""
+    root = Path.home()
+    primary = root / ".codex"
+    profiles = {}
+    for home in [primary] + sorted(root.glob(".codex-account[0-9]*")):
+        suffix = home.name[len(".codex-account"):]
+        if home != primary and not suffix.isdecimal():
+            continue
+        try:
+            auth = json.loads((home / "auth.json").read_text())
+            if not isinstance(auth, dict) or auth.get("auth_mode") != "chatgpt":
+                continue
+        except (OSError, ValueError):
+            continue
+        profiles["codex" + suffix] = (home, "openai", None)
+    try:
+        saved = json.loads((primary / "channel-switch.json").read_text())
+    except (OSError, ValueError):
+        saved = {}
+    if isinstance(saved, dict):
+        for provider, model in saved.items():
+            if (provider != "openai" and re.fullmatch(r"[a-zA-Z0-9_.-]+", provider)
+                    and isinstance(model, str) and model.strip()):
+                profiles["relay:" + provider] = (primary, provider, model)
+    if not profiles:
+        profiles["default"] = (None, None, None)
+    return profiles
+
+
+def channel_info(channel):
+    profiles = channels()
+    if channel is None:
+        channel = next(iter(profiles))
+    if not isinstance(channel, str) or channel not in profiles:
+        raise GerritError("CHANNEL_UNAVAILABLE", "审查账号或中转不可用，请重新打开面板选择。")
+    return channel, profiles[channel]
+
+
+def paths(client, channel=None):
+    channel, (_, provider, model) = channel_info(channel)
+    key = hashlib.sha256(json.dumps([client.identity(), channel, provider, model], sort_keys=True).encode()).hexdigest()[:24]
     directory = private_dir(client.state / "panel-sessions" / key)
     runtime = Path(tempfile.gettempdir()) / ("gerrit-review-" + str(os.getuid()))
     if runtime.is_symlink() or (runtime.exists() and runtime.stat().st_uid != os.getuid()):
@@ -52,8 +93,9 @@ def exchange(endpoint, token, action, arguments=None):
     return result
 
 
-def request(client, action="get", **arguments):
-    directory, endpoint = paths(client)
+def request(client, action="get", channel=None, **arguments):
+    channel, _ = channel_info(channel)
+    directory, endpoint = paths(client, channel)
     with locked(directory / "startup.lock"):
         credentials = directory / "worker.json"
         try:
@@ -71,7 +113,7 @@ def request(client, action="get", **arguments):
             atomic_json(credentials, {"token": token})
             environment = dict(os.environ, GERRIT_REVIEW_STATE=str(client.state))
             process = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--directory", str(directory),
-                              "--endpoint", str(endpoint), "--server", client.name], env=environment,
+                              "--endpoint", str(endpoint), "--server", client.name, "--channel", channel], env=environment,
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                              start_new_session=True, close_fds=True)
             threading.Thread(target=process.wait, daemon=True).start()
@@ -127,7 +169,7 @@ def desktop_proxy_environment(environment):
 
 
 class AppServer:
-    def __init__(self, notify, tool_call):
+    def __init__(self, notify, tool_call, profile=None):
         self.notify, self.tool_call = notify, tool_call
         self.pending, self.sequence = {}, 0
         self.lock = threading.Lock()
@@ -139,6 +181,18 @@ class AppServer:
         environment = desktop_proxy_environment(os.environ)
         for key in ("CODEX_THREAD_ID", "CODEX_TURN_ID"):
             environment.pop(key, None)
+        home, provider, model = profile or (None, None, None)
+        if provider:
+            environment["CODEX_HOME"] = str(home)
+            for key in ("CODEX_SESSION_ID", "OPENAI_BASE_URL", "OPENAI_API_BASE", "CODEX_API_KEY"):
+                environment.pop(key, None)
+            command += ["-c", "model_provider=" + json.dumps(provider)]
+            if provider == "openai":
+                environment.pop("OPENAI_API_KEY", None)
+                command += ["--forced-login-method", "chatgpt"]
+            else:
+                command += ["-c", "model=" + json.dumps(model)]
+        self.relay_model = model
         self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=subprocess.DEVNULL, universal_newlines=True, bufsize=1, env=environment)
         threading.Thread(target=self.read, daemon=True).start()
@@ -214,6 +268,8 @@ class AppServer:
 
 
 def model_catalog(engine):
+    if getattr(engine, "relay_model", None):
+        return {engine.relay_model: engine.relay_model}
     models, seen = {}, set()
     cursor = None
     try:
@@ -234,7 +290,9 @@ def model_catalog(engine):
 
 
 class Conversation:
-    def __init__(self, directory, client, engine_factory=AppServer):
+    def __init__(self, directory, client, engine_factory=AppServer, profile=None):
+        self.profile = profile
+        self.engine_factory = engine_factory
         self.directory, self.client = directory, client
         self.lock = threading.RLock()
         self.engine = None
@@ -275,12 +333,22 @@ class Conversation:
 
     def initialize(self, factory):
         try:
-            engine = factory(self.notification, self.tool_call)
+            engine = factory(self.notification, self.tool_call, self.profile) if self.profile else factory(self.notification, self.tool_call)
             self.engine = engine
             engine.rpc("initialize", {"clientInfo": {"name": "gerrit_review_panel", "title": "Gerrit review panel", "version": VERSION},
                                       "capabilities": {"experimentalApi": True, "explicitGatewayOauth": True}})
             engine.write({"method": "initialized"})
             configured = engine.rpc("config/read", {"includeLayers": False}).get("config", {})
+            if self.profile:
+                _, provider, model = self.profile
+                if provider and configured.get("model_provider") != provider:
+                    raise GerritError("PROVIDER_MISMATCH", "实际模型服务与所选账号不一致，已停止。")
+                if provider == "openai":
+                    account = engine.rpc("account/read", {"refreshToken": False}).get("account") or {}
+                    if account.get("type") != "chatgpt":
+                        raise GerritError("LOGIN_REQUIRED", "请先登录所选 ChatGPT 账号。")
+                if model and configured.get("model") != model:
+                    raise GerritError("MODEL_MISMATCH", "中转模型配置不一致，已停止。")
             import server
             definitions = [{"type": "function", "name": t["name"], "description": t["description"], "inputSchema": t["inputSchema"]}
                            for t in server.tools() if t["name"] in READ_TOOLS]
@@ -293,6 +361,9 @@ class Conversation:
                 "dynamicTools": definitions, "developerInstructions": instructions})
             if result["thread"].get("ephemeral") is not True:
                 raise GerritError("EPHEMERAL_REQUIRED", "此 Codex 版本未确认内存会话，面板不会创建首页聊天。")
+            if self.profile and self.profile[1]:
+                if result.get("modelProvider") != self.profile[1] or (self.profile[2] and result.get("model") != self.profile[2]):
+                    raise GerritError("PROVIDER_MISMATCH", "审查会话与所选服务不一致，已停止。")
             models = model_catalog(engine)
             if result.get("model"):
                 models.setdefault(result["model"], result["model"])
@@ -336,7 +407,7 @@ class Conversation:
                 self.models, self.model = {}, None
                 self.restored = bool(self.messages)
                 self.changed(True)
-                threading.Thread(target=self.initialize, args=(AppServer,), daemon=True).start()
+                threading.Thread(target=self.initialize, args=(self.engine_factory,), daemon=True).start()
                 return
             if self.startup_error:
                 raise GerritError("SESSION_UNAVAILABLE", self.startup_error)
@@ -476,11 +547,11 @@ class Conversation:
         return {"success": not result["isError"], "contentItems": [{"type": "inputText", "text": json.dumps(result["structuredContent"], ensure_ascii=False)}]}
 
 
-def worker(directory, endpoint, selected):
+def worker(directory, endpoint, selected, channel):
     directory, endpoint = Path(directory), Path(endpoint)
     token = json.loads((directory / "worker.json").read_text())["token"]
     client = Client(selected)
-    conversation = Conversation(directory, client)
+    conversation = Conversation(directory, client, profile=channel_info(channel)[1])
 
     class Handler(socketserver.StreamRequestHandler):
         def handle(self):
@@ -531,5 +602,6 @@ if __name__ == "__main__":
     parser.add_argument("--directory", required=True)
     parser.add_argument("--endpoint", required=True)
     parser.add_argument("--server", required=True)
+    parser.add_argument("--channel", required=True)
     options = parser.parse_args()
-    worker(options.directory, options.endpoint, options.server)
+    worker(options.directory, options.endpoint, options.server, options.channel)

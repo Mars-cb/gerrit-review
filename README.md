@@ -85,6 +85,12 @@ python3 plugins/gerrit-review/server.py panel
 
 浏览器入口与原生面板使用相同的专用会话及流式回复，不需要复制指令或跳转聊天。面板与 MCP 进程应使用相同的配置和数据目录；若宿主设置了 `PLUGIN_DATA` 或自定义目录，启动时将 `GERRIT_REVIEW_STATE` 指向同一目录。原生面板始终使用自己的 MCP 进程，不需要单独启动 HTTP 服务。
 
+### 审查账号与模型
+
+在审查会话顶部选择账号或中转，再选择本轮模型。面板识别 `~/.codex` 和 `~/.codex-account数字` 中已登录的 ChatGPT 账号，以及 `~/.codex/channel-switch.json` 中保存的中转模型。中转仅使用该渠道配置的模型。未发现上述配置时使用本机默认服务。
+
+每个 Gerrit 服务器账号与审查渠道组合使用独立会话。切换渠道不会转发原会话的消息，切回后可继续。升级前未绑定渠道的记录保留在原目录中。
+
 ### 会话复用与运行方式
 
 插件通过本机 `codex app-server` 创建 `ephemeral=true` 的内存会话，并由后台服务持有。关闭面板只断开视图，重开或并行打开面板会连接同一个会话，不会重复创建线程。不同服务器账号隔离；同一账号切换变更或补丁集仍可复用会话，每条审查请求单独绑定目标完整 SHA。
@@ -97,7 +103,7 @@ python3 plugins/gerrit-review/server.py panel
 
 ```sh
 python3 plugins/gerrit-review/server.py session-stop
-# 多服务器可增加 --server company
+# 多服务器可增加 --server company，指定审查渠道可增加 --channel codex2
 ```
 
 升级本地安装时，在市场源目录 `git pull`，再执行 `codex plugin add gerrit-review@gerrit-review-local`，重新加载客户端。插件功能与客户端文件分离，升级 Codex 不会覆盖本仓库代码。

@@ -84,6 +84,10 @@
   function configure(boot) {
     if (state.change) return; // Re-delivered entrypoint notifications cannot reset an active review.
     state.boot = boot;
+    const channels = $("session-channel"), previous = channels.value;
+    channels.replaceChildren(...boot.channels.map(id =>
+      new Option(id === "default" ? "本机默认服务" : id.replace(/^relay:/, "中转 · "), id)));
+    if (boot.channels.includes(previous)) channels.value = previous;
     $("server").replaceChildren(...boot.servers.map(s => { const option = node("option", s.name); option.value = s.name; return option; }));
     if (boot.defaultServer) $("server").value = boot.defaultServer;
     $("version").textContent = `Gerrit Review / ${boot.version}`;
@@ -225,6 +229,7 @@
     const busy = ["preparing", "inProgress", "interrupting", "uncertain"].includes(state.sessionStatus);
     const ready = !!state.sessionId && state.sessionStatus !== "initializing" && !state.sessionError;
     $("session-send").disabled = !ready || busy || state.sending || state.targetLoading;
+    $("session-channel").disabled = busy || state.sending;
     $("session-model").disabled = !ready || busy || state.sending || $("session-model").options.length < 2;
     $("session-input").disabled = !ready;
     $("session-stop").hidden = !busy;
@@ -238,7 +243,8 @@
     state.sessionId = data.sessionId; state.sessionCursor = data.cursor; state.sessionStatus = data.status; state.sessionError = data.startupError;
     $("session-status").textContent = labels[data.status] || data.status;
     renderModels($("session-model"), data);
-    if (!data.models) $("session-status").textContent += " · 旧版后台需重启才能切换模型";
+    if (data.startupError) $("session-status").textContent = data.startupError;
+    else if (!data.models) $("session-status").textContent += " · 旧版后台需重启才能切换模型";
     else if (data.model && Object.keys(data.models).length < 2) $("session-status").textContent += " · 暂无其他模型";
     $("session-key").textContent = data.sessionId.slice(0, 8); $("session-key").title = "此面板的专用会话；重新打开会复用";
     if (data.changed) {
@@ -275,7 +281,7 @@
     const generation = state.sessionGeneration;
     state.sessionPending = true;
     try {
-      const data = await call("gerrit_review_session", {server, cursor:state.sessionCursor, reconnect:reconnect === true});
+      const data = await call("gerrit_review_session", {server, channel:$("session-channel").value, cursor:state.sessionCursor, reconnect:reconnect === true});
       if (generation !== state.sessionGeneration) return;
       renderSession(data);
       if (reconnect) {
@@ -298,13 +304,13 @@
     }
   }
   async function sendMessage(message) {
-    if (state.sending || state.targetLoading || !message.trim()) return false;
+    if ($("session-send").disabled || !message.trim()) return false;
     const generation = state.sessionGeneration, server = $("server").value;
     state.sending = true; updateSessionControls(); activateTab("review");
     const model = $("session-model").value;
     const request_id = crypto.randomUUID().replace(/-/g, "");
     try {
-      await call("gerrit_send_review", {server, message, request_id, ...(model ? {model} : {}), ...(state.change ? {change:String(state.change.change), revision:state.change.revision} : {})});
+      await call("gerrit_send_review", {server, channel:$("session-channel").value, message, request_id, ...(model ? {model} : {}), ...(state.change ? {change:String(state.change.change), revision:state.change.revision} : {})});
       if (generation !== state.sessionGeneration) return false;
       state.sessionStatus = "preparing"; notice("消息已发送至面板专用会话，内容将在此处实时显示。");
       await refreshSession(); return true;
@@ -319,7 +325,7 @@
   $("session-input").onkeydown = event => { if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) $("session-compose").requestSubmit(); };
   $("session-reconnect").onclick = () => refreshSession(true);
   $("session-stop").onclick = async () => {
-    try { await call("gerrit_interrupt_review", {server:$("server").value}); await refreshSession(); }
+    try { await call("gerrit_interrupt_review", {server:$("server").value, channel:$("session-channel").value}); await refreshSession(); }
     catch (error) { notice(error.message, true); }
   };
   // Width is constrained by the current container, so resizing a window cannot hide the code pane.
@@ -355,6 +361,21 @@
   });
   root.addEventListener("resize", resizeOrientation); resizeOrientation();
   $("connect").onsubmit = event => { event.preventDefault(); loadChange($("change").value.trim()); };
+  $("session-channel").onchange = () => {
+    ++state.sessionGeneration;
+    state.sessionId = null;
+    state.sessionCursor = 0;
+    state.sessionStatus = "initializing";
+    state.sessionError = null;
+    $("session-messages").replaceChildren();
+    messageNodes.clear();
+    $("session-empty").hidden = false;
+    $("session-status").textContent = "正在连接所选服务…";
+    $("session-model").replaceChildren();
+    delete $("session-model").dataset.catalog;
+    updateSessionControls();
+    refreshSession();
+  };
   $("server").onchange = () => {
     ++state.generation; ++state.codeGeneration; state.change = null; state.path = null;
     ++state.sessionGeneration; state.sessionId = null; state.sessionCursor = 0; state.sessionStatus = "initializing"; state.sessionError = null; state.sending = false; state.targetLoading = false;
@@ -374,7 +395,7 @@
     try {
       if (browser) { $("transport").textContent = "本机独立面板 · 仅本机可访问"; initialized = true; configure(root.GERRIT_PANEL_BOOT); }
       else {
-        await rpc("ui/initialize", {protocolVersion:"2026-01-26", appInfo:{name:"Gerrit review panel", version:"0.3.9"}, appCapabilities:{availableDisplayModes:["inline", "fullscreen"]}});
+        await rpc("ui/initialize", {protocolVersion:"2026-01-26", appInfo:{name:"Gerrit review panel", version:"0.3.10"}, appCapabilities:{availableDisplayModes:["inline", "fullscreen"]}});
         root.parent.postMessage({jsonrpc:"2.0", method:"ui/notifications/initialized"}, hostOrigin);
         initialized = true; $("transport").textContent = "Codex 独立面板 · SSH 认证";
         configure(state.boot || await call("gerrit_open_panel"));

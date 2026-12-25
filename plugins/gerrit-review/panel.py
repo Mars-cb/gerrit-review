@@ -17,7 +17,8 @@ HTTP_TOOLS = {"gerrit_open_panel", "gerrit_connection_status", "gerrit_get_chang
 
 
 def bootstrap(change=None, server=None):
-    data = {"version": VERSION, "servers": [], "defaultServer": server, "initialChange": change or ""}
+    from review_session import channels
+    data = {"channels": list(channels()), "version": VERSION, "servers": [], "defaultServer": server, "initialChange": change or ""}
     try:
         config = load_config()
         for name, raw in config["servers"].items():

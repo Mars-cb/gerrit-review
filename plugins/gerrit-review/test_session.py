@@ -102,6 +102,31 @@ class ConversationTests(unittest.TestCase):
             c.reconnect()
         self.assertIn("new", c.snapshot()["models"])
 
+    def test_account_isolation_and_relay_model(self):
+        root = Path(self.temp.name)
+        for name in (".codex", ".codex-account2"):
+            home = private_dir(root / name)
+            atomic_json(home / "auth.json", {"auth_mode": "chatgpt"})
+        atomic_json(root / ".codex/channel-switch.json", {"gateway": "gateway-model"})
+        with patch.dict(os.environ, {"HOME": str(root)}):
+            self.assertEqual(list(session.channels()), ["codex", "codex2", "relay:gateway"])
+            self.assertEqual(len({session.paths(self.client, key) for key in session.channels()}), 3)
+            with self.assertRaises(GerritError):
+                session.request(self.client, channel="codex3")
+            self.assertEqual(session.channel_info("codex2")[1], (home, "openai", None))
+            self.assertEqual(session.channel_info("relay:gateway")[1][1:], ("gateway", "gateway-model"))
+        self.conversation.engine.relay_model = "gateway-model"
+        self.assertEqual(session.model_catalog(self.conversation.engine), {"gateway-model": "gateway-model"})
+
+    def test_mismatched_provider_blocks_review(self):
+        directory = private_dir(Path(self.temp.name) / "mismatch")
+        other = session.Conversation(directory, self.client, lambda a, b, profile: FakeEngine(a, b),
+                                     profile=(directory, "openai", None))
+        until(lambda: other.snapshot()["status"] == "failed")
+        with self.assertRaises(GerritError):
+            other.send("review", "c" * 32)
+        self.assertFalse(any(method == "thread/start" for method, _ in other.engine.calls))
+
     def test_switch_model_in_same_review_thread(self):
         c = self.conversation
         self.assertEqual(set(c.snapshot()["models"]), {"fixture-model", "second"})
@@ -202,7 +227,7 @@ class SharedWorkerTests(unittest.TestCase):
             binary, log = root / "codex", root / "rpc.log"
             binary.write_text(FAKE_CODEX); binary.chmod(0o700)
             config = root / "config.json"; atomic_json(config, CONFIG)
-            environment = {"GERRIT_REVIEW_CONFIG": str(config), "GERRIT_REVIEW_STATE": str(root / "data"),
+            environment = {"HOME": str(root), "GERRIT_REVIEW_CONFIG": str(config), "GERRIT_REVIEW_STATE": str(root / "data"),
                            "GERRIT_REVIEW_CODEX": str(binary), "GERRIT_REVIEW_TEST_LOG": str(log)}
             with patch.dict(os.environ, environment):
                 client = Client()
